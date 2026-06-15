@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Stick Fight 2</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background-color: #1a202c; font-family: 'Courier New', Courier, monospace; }
+        canvas { display: block; width: 100%; height: 100%; }
+        .hud { position: absolute; top: 0; left: 0; width: 100%; padding: 20px; pointer-events: none; display: flex; justify-content: space-between; box-sizing: border-box; z-index: 10; }
+        .health-bar-container { width: 40%; height: 25px; background-color: #4a5568; border: 3px solid #cbd5e0; border-radius: 8px; overflow: hidden; position: relative; }
+        .health-bar { height: 100%; transition: width 0.1s ease-out; }
+        #p1-health { background-color: #48bb78; float: right; width: 100%; }
+        #p2-health { background-color: #f56565; float: left; width: 100%; }
+        .player-name { color: #fff; font-weight: bold; font-size: 1.2rem; text-shadow: 2px 2px 0 #000; margin-bottom: 5px; }
+        #overlay { position: absolute; inset: 0; background: rgba(0,0,0,0.8); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 20; color: white; }
+        .hidden { display: none !important; }
+        .btn { background: #e2e8f0; color: #1a202c; padding: 12px 30px; font-size: 1.5rem; font-weight: bold; border-radius: 8px; cursor: pointer; border: 4px solid #cbd5e0; transition: transform 0.1s, background 0.1s; pointer-events: auto; }
+        .btn:hover { background: #fff; transform: scale(1.05); }
+        .btn:active { transform: scale(0.95); }
+        .controls-info { margin-top: 30px; text-align: center; color: #a0aec0; font-size: 1rem; line-height: 1.5; }
+        .controls-info span { color: #fff; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div class="hud" id="hud" style="display: none;">
+        <div>
+            <div class="player-name">PLAYER 1</div>
+            <div class="health-bar-container">
+                <div id="p1-health" class="health-bar"></div>
+            </div>
+        </div>
+        <div style="text-align: right;">
+            <div class="player-name">PLAYER 2 (AI)</div>
+            <div class="health-bar-container" style="display: flex; justify-content: flex-end;">
+                <div id="p2-health" class="health-bar"></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="overlay">
+        <h1 class="text-6xl font-black mb-8 tracking-tighter" style="text-shadow: 4px 4px 0 #e53e3e, 8px 8px 0 #000;">STICK FIGHT 2</h1>
+        <button id="start-btn" class="btn">FIGHT!</button>
+        <div class="controls-info bg-gray-800 p-6 rounded-xl border-2 border-gray-600">
+            <div class="grid grid-cols-2 gap-8">
+                <div>
+                    <h3 class="text-xl text-white font-bold mb-2">PLAYER 1</h3>
+                    <p>Move: <span>W A S D</span></p>
+                    <p>Attack: <span>SPACE</span></p>
+                </div>
+                <div>
+                    <h3 class="text-xl text-white font-bold mb-2">PLAYER 2 / AI</h3>
+                    <p>Move: <span>ARROWS</span></p>
+                    <p>Attack: <span>ENTER</span></p>
+                    <p class="text-xs mt-2 italic">*AI takes over if idle</p>
+                </div>
+            </div>
+            <p class="mt-4 text-sm text-yellow-400">Pro tip: Jump against walls to wall-jump!</p>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let cw, ch;
+function resize() {
+    cw = canvas.width = window.innerWidth;
+    ch = canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// --- Input Handling ---
+const keys = {};
+window.addEventListener('keydown', e => keys[e.code] = true);
+window.addEventListener('keyup', e => keys[e.code] = false);
+
+// --- Game Engine Constants ---
+const GRAVITY = 0.6;
+const FRICTION = 0.8;
+const MAX_SPEED = 8;
+const JUMP_FORCE = -12;
+const WALL_JUMP_FORCE_X = 10;
+const WALL_JUMP_FORCE_Y = -10;
+
+// --- Camera ---
+const camera = { x: 0, y: 0 };
+
+// --- Particles ---
+let particles = [];
+class Particle {
+    constructor(x, y, color) {
+        this.x = x;
+        this.y = y;
+        this.vx = (Math.random() - 0.5) * 15;
+        this.vy = (Math.random() - 0.5) * 15 - 2;
+        this.color = color;
+        this.life = 1.0;
+        this.decay = Math.random() * 0.05 + 0.02;
+        this.size = Math.random() * 4 + 2;
+    }
+    update() {
+        this.vy += GRAVITY * 0.5;
+        this.x += this.vx;
+        this.y += this.vy;
+        this.life -= this.decay;
+    }
+    draw(ctx) {
+        ctx.globalAlpha = Math.max(0, this.life);
+        ctx.fillStyle = this.color;
+        ctx.fillRect(this.x - camera.x, this.y - camera.y, this.size, this.size);
+        ctx.globalAlpha = 1.0;
+    }
+}
+
+function spawnParticles(x, y, color, amount = 10) {
+    for (let i = 0; i < amount; i++) {
+        particles.push(new Particle(x, y, color));
+    }
+}
+
+// --- Map/Platforms ---
+const platforms = [
+    { x: -500, y: 600, w: 2000, h: 200 }, // Floor
+    { x: 100, y: 450, w: 200, h: 20 },    // Left platform
+    { x: 700, y: 450, w: 200, h: 20 },    // Right platform
+    { x: 400, y: 300, w: 200, h: 20 },    // Top middle
+    { x: -50, y: 100, w: 50, h: 600 },    // Left Wall
+    { x: 1000, y: 100, w: 50, h: 600 }    // Right Wall
+];
+
+function checkCollision(r1, r2) {
+    return r1.x < r2.x + r2.w &&
+           r1.x + r1.w > r2.x &&
+           r1.y < r2.y + r2.h &&
+           r1.y + r1.h > r2.y;
+}
+
+// --- Fighter Class ---
+class Fighter {
+    constructor(x, y, color, controls, isPlayer2 = false) {
+        this.x = x;
+        this.y = y;
+        this.w = 30; // Hitbox width
+        this.h = 80; // Hitbox height
+        this.vx = 0;
+        this.vy = 0;
+        this.color = color;
+        this.controls = controls;
+        
+        this.hp = 100;
+        this.maxHp = 100;
+        this.isPlayer2 = isPlayer2;
+        this.facing = isPlayer2 ? -1 : 1;
+        
+        this.onGround = false;
+        this.touchingWall = 0; // -1 left, 1 right, 0 none
+        
+        // Animation States
+        this.frame = 0;
+        this.state = 'idle'; // idle, run, jump, fall, attack, hit
+        this.attackTimer = 0;
+        this.hitTimer = 0;
+        
+        // AI State
+        this.aiTimer = 0;
+        this.humanOverride = 0;
+    }
+
+    update(opp) {
+        this.frame++;
+        let moving = false;
+        
+        // Human override check for P2
+        if (this.isPlayer2) {
+            if (keys[this.controls.left] || keys[this.controls.right] || keys[this.controls.jump] || keys[this.controls.attack]) {
+                this.humanOverride = 100; // Frames before AI takes back over
+            } else if (this.humanOverride > 0) {
+                this.humanOverride--;
+            }
+        }
+
+        // Input & Movement
+        if (this.hitTimer <= 0 && this.attackTimer < 10) { // Can't move while just hit or starting attack
+            
+            let leftPressed = keys[this.controls.left];
+            let rightPressed = keys[this.controls.right];
+            let jumpPressed = keys[this.controls.jump];
+            let attackPressed = keys[this.controls.attack];
+
+            // AI Logic
+            if (this.isPlayer2 && this.humanOverride <= 0) {
+                this.aiTimer++;
+                
+                let dist = opp.x - this.x;
+                let yDist = opp.y - this.y;
+                
+                if (Math.abs(dist) > 50) {
+                    if (dist > 0) rightPressed = true;
+                    if (dist < 0) leftPressed = true;
+                }
+                
+                // Jump if opponent is higher or blocked
+                if (yDist < -50 && Math.abs(dist) < 150 && Math.random() < 0.05) jumpPressed = true;
+                if (this.touchingWall !== 0 && this.vy >= 0 && Math.random() < 0.1) jumpPressed = true;
+
+                // Attack
+                if (Math.abs(dist) < 80 && Math.abs(yDist) < 40 && Math.random() < 0.1) {
+                    attackPressed = true;
+                }
+            }
+
+            if (leftPressed) {
+                this.vx -= 1.5;
+                this.facing = -1;
+                moving = true;
+            }
+            if (rightPressed) {
+                this.vx += 1.5;
+                this.facing = 1;
+                moving = true;
+            }
+            
+            // Jump & Wall Jump
+            if (jumpPressed && this.onGround) {
+                this.vy = JUMP_FORCE;
+                this.onGround = false;
+                spawnParticles(this.x + this.w/2, this.y + this.h, '#cbd5e0', 5);
+            } else if (jumpPressed && this.touchingWall !== 0 && !this.onGround) {
+                // Wall jump
+                this.vy = WALL_JUMP_FORCE_Y;
+                this.vx = this.touchingWall * WALL_JUMP_FORCE_X;
+                this.facing = this.touchingWall; // Face away from wall
+                this.touchingWall = 0;
+                spawnParticles(this.x + (this.touchingWall==1?-5:this.w+5), this.y + this.h/2, '#cbd5e0', 5);
+            }
+
+            // Attack
+            if (attackPressed && this.attackTimer === 0) {
+                this.attackTimer = 20; // 20 frames of attack
+                this.state = 'attack';
+            }
+        }
+
+        // Physics
+        this.vx *= FRICTION;
+        this.vy += GRAVITY;
+        
+        // Clamp speed
+        if (this.vx > MAX_SPEED) this.vx = MAX_SPEED;
+        if (this.vx < -MAX_SPEED) this.vx = -MAX_SPEED;
+
+        // X Collision
+        this.x += this.vx;
+        this.touchingWall = 0;
+        for (let p of platforms) {
+            if (checkCollision(this, p)) {
+                if (this.vx > 0) {
+                    this.x = p.x - this.w;
+                    this.touchingWall = -1; // Wall is to the right, push left
+                } else if (this.vx < 0) {
+                    this.x = p.x + p.w;
+                    this.touchingWall = 1; // Wall is to the left, push right
+                }
+                this.vx = 0;
+            }
+        }
+
+        // Y Collision
+        this.y += this.vy;
+        this.onGround = false;
+        for (let p of platforms) {
+            if (checkCollision(this, p)) {
+                if (this.vy > 0) {
+                    this.y = p.y - this.h;
+                    this.onGround = true;
+                } else if (this.vy < 0) {
+                    this.y = p.y + p.h;
+                }
+                this.vy = 0;
+            }
+        }
+
+        // State Machine Update
+        if (this.hitTimer > 0) {
+            this.state = 'hit';
+            this.hitTimer--;
+        } else if (this.attackTimer > 0) {
+            this.state = 'attack';
+            this.attackTimer--;
+            
+            // Perform hit detection in the middle of attack animation
+            if (this.attackTimer === 12) {
+                this.checkAttackHit(opp);
+            }
+        } else if (!this.onGround) {
+            this.state = this.vy < 0 ? 'jump' : 'fall';
+        } else if (Math.abs(this.vx) > 0.5) {
+            this.state = 'run';
+        } else {
+            this.state = 'idle';
+        }
+        
+        // Death / Respawn (Fall off map)
+        if (this.y > 1500) {
+            this.takeDamage(20);
+            this.x = 450 + (Math.random() * 100);
+            this.y = 0;
+            this.vx = 0;
+            this.vy = 0;
+        }
+    }
+
+    checkAttackHit(opp) {
+        // Create attack hitbox
+        let aw = 40;
+        let ah = 30;
+        let ax = this.facing === 1 ? this.x + this.w : this.x - aw;
+        let ay = this.y + 15;
+
+        let attackBox = { x: ax, y: ay, w: aw, h: ah };
+        
+        if (checkCollision(attackBox, opp) && opp.hitTimer <= 0) {
+            // Hit!
+            opp.takeDamage(10);
+            opp.vx = this.facing * 12; // Knockback
+            opp.vy = -5;
+            opp.hitTimer = 15;
+            
+            // Hit effect
+            spawnParticles(ax + aw/2, ay + ah/2, '#e53e3e', 15);
+            
+            // Screen shake
+            camera.x += (Math.random() - 0.5) * 20;
+            camera.y += (Math.random() - 0.5) * 20;
+        }
+    }
+
+    takeDamage(amt) {
+        this.hp -= amt;
+        if (this.hp < 0) this.hp = 0;
+        
+        // Update UI
+        let healthId = this.isPlayer2 ? 'p2-health' : 'p1-health';
+        document.getElementById(healthId).style.width = (this.hp / this.maxHp * 100) + '%';
+        
+        if (this.hp <= 0) {
+            endGame(this.isPlayer2 ? "PLAYER 1 WINS!" : "PLAYER 2 WINS!");
+        }
+    }
+
+    draw(ctx) {
+        let cx = this.x + this.w/2 - camera.x;
+        let cy = this.y + this.h/2 - camera.y;
+
+        ctx.strokeStyle = this.color;
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        // Procedural Animation Variables
+        let armSwing = 0;
+        let legSwing = 0;
+        let headDrop = 0;
+        
+        if (this.state === 'run') {
+            legSwing = Math.sin(this.frame * 0.4) * 25;
+            armSwing = Math.cos(this.frame * 0.4) * 20;
+            headDrop = Math.abs(Math.sin(this.frame * 0.4)) * 3;
+        } else if (this.state === 'jump' || this.state === 'fall') {
+            legSwing = this.vy > 0 ? -10 : 20; // Legs up when jumping, trailing when falling
+            armSwing = -15; // Arms up
+        }
+
+        // Flash if hit
+        if (this.hitTimer > 0 && this.hitTimer % 4 < 2) {
+            ctx.strokeStyle = '#fff';
+        }
+
+        // Draw Head
+        ctx.beginPath();
+        let headY = cy - 25 + headDrop;
+        ctx.arc(cx, headY, 12, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Draw Body
+        ctx.beginPath();
+        ctx.moveTo(cx, headY + 12);
+        ctx.lineTo(cx, cy + 15);
+        ctx.stroke();
+
+        // Arm Math
+        let shoulderY = headY + 15;
+        
+        // Left Arm (Back arm)
+        ctx.beginPath();
+        ctx.moveTo(cx, shoulderY);
+        if (this.state === 'attack') {
+            let ext = Math.sin(this.attackTimer / 20 * Math.PI) * 40;
+            ctx.lineTo(cx + (this.facing * ext) - (this.facing*5), shoulderY + 5);
+        } else if (this.state === 'hit') {
+            ctx.lineTo(cx - 20, shoulderY - 20);
+        } else {
+            ctx.lineTo(cx - 10 * this.facing + armSwing, shoulderY + 15);
+        }
+        ctx.stroke();
+
+        // Legs
+        let hipsY = cy + 15;
+        // Back leg
+        ctx.beginPath();
+        ctx.moveTo(cx, hipsY);
+        if (this.state === 'hit') {
+            ctx.lineTo(cx - 15, hipsY + 10);
+        } else {
+            ctx.lineTo(cx - 10 * this.facing + legSwing, hipsY + 25);
+        }
+        ctx.stroke();
+
+        // Front leg
+        ctx.beginPath();
+        ctx.moveTo(cx, hipsY);
+        if (this.state === 'hit') {
+            ctx.lineTo(cx + 20 * this.facing, hipsY - 5);
+        } else {
+            ctx.lineTo(cx + 10 * this.facing - legSwing, hipsY + 25);
+        }
+        ctx.stroke();
+
+        // Right Arm (Front arm)
+        ctx.beginPath();
+        ctx.moveTo(cx, shoulderY);
+        if (this.state === 'attack') {
+            // Punch forward
+            let punchExt = Math.sin((20 - this.attackTimer) / 20 * Math.PI) * 45;
+            if (this.attackTimer < 10) punchExt = 45; // Hold extension briefly
+            ctx.lineTo(cx + (this.facing * punchExt), shoulderY);
+        } else if (this.state === 'hit') {
+            ctx.lineTo(cx + 15 * this.facing, shoulderY - 25);
+        } else {
+            ctx.lineTo(cx + 10 * this.facing - armSwing, shoulderY + 15);
+        }
+        ctx.stroke();
+
+        /* Debug Hitbox
+        ctx.strokeStyle = 'rgba(255,0,0,0.5)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(this.x - camera.x, this.y - camera.y, this.w, this.h);
+        */
+    }
+}
+
+// --- Game State ---
+let p1, p2;
+let gameActive = false;
+let animationFrameId;
+
+function initGame() {
+    p1 = new Fighter(200, 300, '#e2e8f0', { left: 'KeyA', right: 'KeyD', jump: 'KeyW', attack: 'Space' });
+    p2 = new Fighter(700, 300, '#f56565', { left: 'ArrowLeft', right: 'ArrowRight', jump: 'ArrowUp', attack: 'Enter' }, true);
+    
+    // Reset UI
+    document.getElementById('p1-health').style.width = '100%';
+    document.getElementById('p2-health').style.width = '100%';
+    document.getElementById('hud').style.display = 'flex';
+    document.getElementById('overlay').classList.add('hidden');
+    
+    particles = [];
+    camera.x = 0;
+    camera.y = 0;
+    gameActive = true;
+    
+    if (animationFrameId) cancelAnimationFrame(animationFrameId);
+    gameLoop();
+}
+
+function endGame(message) {
+    gameActive = false;
+    document.getElementById('overlay').classList.remove('hidden');
+    document.querySelector('#overlay h1').innerText = message;
+    document.getElementById('start-btn').innerText = "PLAY AGAIN";
+    document.getElementById('hud').style.display = 'none';
+}
+
+// --- Main Loop ---
+function gameLoop() {
+    if (!gameActive) return;
+
+    // Camera smoothing towards center of map
+    let targetCamX = (p1.x + p2.x) / 2 - cw / 2;
+    let targetCamY = (p1.y + p2.y) / 2 - ch / 2;
+    
+    // Constrain camera slightly
+    if (targetCamX < -200) targetCamX = -200;
+    if (targetCamX > 200) targetCamX = 200;
+    if (targetCamY > 300) targetCamY = 300;
+    
+    camera.x += (targetCamX - camera.x) * 0.1;
+    camera.y += (targetCamY - camera.y) * 0.1;
+
+    // Clear Canvas
+    ctx.fillStyle = '#1a202c';
+    ctx.fillRect(0, 0, cw, ch);
+
+    // Draw Grid/Background (optional style)
+    ctx.strokeStyle = '#2d3748';
+    ctx.lineWidth = 1;
+    let gridOffset = -camera.x % 50;
+    for(let i=0; i<cw/50 + 1; i++) {
+        ctx.beginPath(); ctx.moveTo(gridOffset + i*50, 0); ctx.lineTo(gridOffset + i*50, ch); ctx.stroke();
+    }
+    let gridOffsetY = -camera.y % 50;
+    for(let i=0; i<ch/50 + 1; i++) {
+        ctx.beginPath(); ctx.moveTo(0, gridOffsetY + i*50); ctx.lineTo(cw, gridOffsetY + i*50); ctx.stroke();
+    }
+
+    // Draw Platforms
+    ctx.fillStyle = '#4a5568';
+    ctx.strokeStyle = '#718096';
+    ctx.lineWidth = 4;
+    for (let p of platforms) {
+        ctx.fillRect(p.x - camera.x, p.y - camera.y, p.w, p.h);
+        ctx.strokeRect(p.x - camera.x, p.y - camera.y, p.w, p.h);
+    }
+
+    // Update & Draw Particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+        let p = particles[i];
+        p.update();
+        p.draw(ctx);
+        if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    // Update Fighters
+    p1.update(p2);
+    p2.update(p1);
+
+    // Draw Fighters
+    // Draw the one behind first (the one that didn't just attack)
+    if (p1.attackTimer > p2.attackTimer) {
+        p2.draw(ctx);
+        p1.draw(ctx);
+    } else {
+        p1.draw(ctx);
+        p2.draw(ctx);
+    }
+
+    animationFrameId = requestAnimationFrame(gameLoop);
+}
+
+// Draw initial static background before start
+ctx.fillStyle = '#1a202c';
+ctx.fillRect(0, 0, 5000, 5000);
+
+document.getElementById('start-btn').addEventListener('click', initGame);
+
+// Allow Enter to start from overlay
+window.addEventListener('keydown', (e) => {
+    if (e.code === 'Enter' && !gameActive) {
+        initGame();
+    }
+});
+
+</script>
+</body>
+</html>
